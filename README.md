@@ -50,7 +50,7 @@ The generated code references these crates. Always required:
 
 ```toml
 [dependencies]
-apache-avro = "0.22"
+apache-avro = "0.23"
 serde       = { version = "1", features = ["derive"] }
 digest      = "0.11" # generated `fingerprint::<D: Digest>()` is bound on `digest::Digest`
 ```
@@ -278,9 +278,9 @@ error if it is missing.
 | **UUID on `fixed`**      | Mapped to `uuid::Uuid` like `string`-backed `uuid`; only the `string` form is round-trip tested                                                                                                                                                                                                                                                                                                                              |
 | **`duration` in unions** | Supported as `Option<Duration>` in `["null", duration]`; any other union with a `duration` arm is rejected (`UnsupportedSchema`) because apache-avro 0.22 drops the backing fixed's name, which is the union tag. Wrap it in a named record instead |
 | **Fingerprints with logical types** | `fingerprint::<D>()` does **not** match Java / `avro-tools` for schemas containing a standard logical type: apache-avro 0.22's `canonical_form()` deviates from the Parsing Canonical Form for logical-type fields. Rust-to-Rust comparisons are consistent; cross-language comparisons of such schemas are not |
-| **JSON encoding**        | Binary only — apache-avro 0.22 has no schema-aware Avro-JSON decoder                                                                                                                                                                                                                                                                                                                                             |
+| **JSON encoding**        | Binary only — apache-avro (as of 0.23) has no schema-aware Avro-JSON decoder                                                                                                                                                                                                                                                                                                                                             |
 | **Schema evolution**     | Aliases emitted as `#[serde(alias)]`; no full reader/writer resolution                                                                                                                                                                                                                                                                                                                                           |
-| **Custom logical types** | Supported via `.with_logical_type`. A custom `logicalType` on a _primitive_ (field / array item / map value / optional-union arm) maps the **Rust type** only; it is **not** carried in the embedded `schema()` (apache-avro 0.22 has no AST slot for it — fingerprints are unaffected, but a non-Rust reader of the embedded schema sees the bare primitive). Record-level mappings _are_ preserved. |
+| **Custom logical types** | Supported via `.with_logical_type`. A custom `logicalType` on a _primitive_ (field / array item / map value / optional-union arm) maps the **Rust type** only; it is **not** carried in the embedded `schema()` (apache-avro (as of 0.23) has no AST slot for it — fingerprints are unaffected, but a non-Rust reader of the embedded schema sees the bare primitive). Record-level mappings _are_ preserved. |
 
 ## License
 

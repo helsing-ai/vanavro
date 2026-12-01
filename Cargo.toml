@@ -16,7 +16,7 @@ keywords = ["avro", "codegen", "serde", "schema", "apache-avro"]
 categories = ["development-tools::build-utils", "encoding", "command-line-utilities"]
 
 [workspace.dependencies]
-apache-avro = "0.22.0"
+apache-avro = "0.23.0"
 serde = "1"
 serde_with = "3.0"
 url = { version = "2", features = ["serde"] }

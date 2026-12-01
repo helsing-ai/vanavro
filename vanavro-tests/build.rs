@@ -150,4 +150,8 @@ const CORPUS: &[&str] = &[
     // `tests/fingerprint.rs`.
     "diamond",
     "named_unions",
+    // `decimal` over both `bytes` and `fixed`. Compiling it proves the emitted
+    // `DecimalSchema.precision` literal type-checks against `apache-avro`'s
+    // `NonZero<usize>` field; fingerprint assertion in `tests/fingerprint.rs`.
+    "decimal",
 ];

@@ -1,0 +1,9 @@
+{
+  "type": "record",
+  "name": "Decimals",
+  "namespace": "decimal",
+  "fields": [
+    {"name": "amount", "type": {"type": "bytes", "logicalType": "decimal", "precision": 10, "scale": 2}},
+    {"name": "fixed_amount", "type": {"type": "fixed", "name": "Dec12", "size": 6, "logicalType": "decimal", "precision": 12, "scale": 0}}
+  ]
+}

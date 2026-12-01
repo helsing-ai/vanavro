@@ -3760,12 +3760,17 @@ fn emit_schema_ctor(schema: &Schema, current_ns: &[String]) -> Result<TokenStrea
             }
         }
         Schema::Decimal(dec) => {
-            let precision = Literal::usize_unsuffixed(dec.precision);
+            // `DecimalSchema.precision` is `NonZero<usize>`; the parser has
+            // already rejected a zero precision, so the `None` arm is unreachable.
+            let precision = Literal::usize_unsuffixed(dec.precision.get());
             let scale = Literal::usize_unsuffixed(dec.scale);
             let inner = emit_inner_decimal_schema(&dec.inner);
             quote! {
                 ::apache_avro::Schema::Decimal(::apache_avro::schema::DecimalSchema {
-                    precision: #precision,
+                    precision: match ::std::num::NonZeroUsize::new(#precision) {
+                        ::std::option::Option::Some(p) => p,
+                        ::std::option::Option::None => ::std::unreachable!(),
+                    },
                     scale: #scale,
                     inner: #inner,
                 })
