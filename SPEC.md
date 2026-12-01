@@ -207,7 +207,7 @@ To guarantee correctness, the code generator must satisfy the following constrai
 
 - **Defaults:** Default values on fields must be correctly parsed and utilized. For optional fields (`["null", T]`), `null` default maps to `None`. For primitives, they must map to their respective Rust default expressions.
 - **Documentation:** Field and record `doc` attributes must be extracted. Multi-line doc strings must be parsed and generated as `#[doc = " ... "]` (outer doc attributes) so that tools like `prettyplease` and `rustdoc` render them correctly as triple-slash (`///`) doc comments.
-- **Preserving Field Attributes:** `RecordField.order` and `RecordField.position` are absent from the `RecordField` API in `apache-avro` 0.22 (dropped upstream after 0.21.0). The generator emits no `position` literal. A field's `order` (`.avsc` `"order"` or IDL `@order`) is not dropped, though: the parser keeps it in `RecordField.custom_attributes`, so it reaches the structural `schema()` like any other custom attribute (§5.5), and therefore satisfies §9.1. There is no dedicated `order` emission (the former `emit_record_field_order` is gone).
+- **Preserving Field Attributes:** `RecordField.order` and `RecordField.position` are absent from the `RecordField` API in `apache-avro` 0.22 and later (dropped upstream after 0.21.0). The generator emits no `position` literal. A field's `order` (`.avsc` `"order"` or IDL `@order`) is not dropped, though: the parser keeps it in `RecordField.custom_attributes`, so it reaches the structural `schema()` like any other custom attribute (§5.5), and therefore satisfies §9.1. There is no dedicated `order` emission (the former `emit_record_field_order` is gone).
 
 ### 5.2. Escaping Rust Keywords and Preserving Serde Renaming
 
@@ -443,7 +443,7 @@ Serialization and deserialization tests **must** validate the Rust implementatio
 - **Test Assertions:** Rust tests load each checked-in fixture and assert:
   - Deserializing the `.avro` container with the generated Rust type yields the expected struct.
   - Re-serializing that struct produces a binary stream byte-equal to the fixture (or at minimum decodes back to the same logical value when sync markers / compression differ).
-  - Deserializing the `.json` fixture (via `apache_avro::from_value` over the canonical Avro JSON form) yields the same struct. **Not implemented:** `apache-avro` 0.22 ships no schema-aware Avro-JSON decoder (only binary `from_avro_datum` and Object-Container `Reader`), and the generic `Value::from(serde_json::Value)` route produces untyped maps that `from_value` rejects for `record` / `union` shapes. The `.json` fixtures are therefore retained as reviewable documentation of each container's contents rather than as a test input; revisit if a future `apache-avro` exposes a JSON decoder.
+  - Deserializing the `.json` fixture (via `apache_avro::from_value` over the canonical Avro JSON form) yields the same struct. **Not implemented:** `apache-avro` (as of 0.23) ships no schema-aware Avro-JSON decoder (only binary `from_avro_datum` and Object-Container `Reader`), and the generic `Value::from(serde_json::Value)` route produces untyped maps that `from_value` rejects for `record` / `union` shapes. The `.json` fixtures are therefore retained as reviewable documentation of each container's contents rather than as a test input; revisit if a future `apache-avro` exposes a JSON decoder.
 - **Why Checked-In:** Pinning Java-produced fixtures guarantees that regressions in the Rust codegen are caught against a stable reference, removes the JRE / `avro-tools` dependency from the default test path, and makes cross-language correctness diffs reviewable in version control.
 
 ---
@@ -741,12 +741,12 @@ The README must document the minimum `Cargo.toml` for consumers of generated cod
 Always required (referenced by every generated type):
 
 ```toml
-apache-avro = "0.22"
+apache-avro = "0.23"
 serde       = { version = "1", features = ["derive"] }
 digest      = "0.11"   # generated `fingerprint::<D>()` is bound on `digest::Digest`
 ```
 
-> _Version note:_ generated code targets the public crates.io `apache-avro` **0.22**. Earlier releases are incompatible: the public `0.21` crate lacks the `::apache_avro::serde::{bytes, bytes_opt, fixed, fixed_opt}` modules that every `bytes` / `fixed` field references (§3.4), so generated output fails to compile against it (its API also differs elsewhere, e.g. `Schema::Uuid` is a unit variant). `digest` is `0.11` (its transitive `block-buffer` / `crypto-common` / `hybrid-array` graph differs from `0.10`).
+> _Version note:_ generated code targets the public crates.io `apache-avro` **0.23**. Earlier releases are incompatible: `0.22` types `DecimalSchema.precision` as a plain `usize`, whereas 0.23 makes it `NonZero<usize>`, so the emitted decimal `schema()` constructor (§5.5) only compiles against 0.23; the public `0.21` crate lacks the `::apache_avro::serde::{bytes, bytes_opt, fixed, fixed_opt}` modules that every `bytes` / `fixed` field references (§3.4), so generated output fails to compile against it (its API also differs elsewhere, e.g. `Schema::Uuid` is a unit variant). `digest` is `0.11` (its transitive `block-buffer` / `crypto-common` / `hybrid-array` graph differs from `0.10`).
 
 `digest` is required to **compile** generated code, not merely to call `fingerprint()`: every type emits `fn fingerprint<D: ::digest::Digest>()`, whose generic bound needs the crate in scope regardless of whether it is ever called.
 
@@ -941,7 +941,7 @@ A **multi-variant union arm** (§15.3 case 6) is a bare position — there is no
 The mapping is a **codegen-time / Rust-type concern only** — it must not alter the wire schema:
 
 - **Record-level logical types (§15.3 case 2) are preserved** in the structural `schema()`: a record mapped to a custom type still appears in the embedded schema with its full field list plus its `logicalType` (it rides `RecordSchema.attributes`); only its **Rust struct** is elided.
-- **Field / array-item / map-value / union-arm custom logical types on a _primitive_ are NOT preserved in the embedded `schema()` in v1** — a known limitation of `apache-avro` 0.22, not a vanavro choice. The parser discards an unknown `logicalType` on a primitive at parse time (§4.3), and `apache_avro::Schema` has **no variant** capable of carrying an arbitrary `logicalType` on a primitive (only the fixed known-logical variants `Uuid` / `Date` / `Decimal` / … exist). A bare `Schema::String` serialises as `"string"` with nowhere to re-attach the annotation. Consequently the embedded `schema()` (and any container-file header or schema-registry JSON derived from it) shows the bare underlying primitive, not the annotated type.
+- **Field / array-item / map-value / union-arm custom logical types on a _primitive_ are NOT preserved in the embedded `schema()` in v1** — a known limitation of `apache-avro` (as of 0.23), not a vanavro choice. The parser discards an unknown `logicalType` on a primitive at parse time (§4.3), and `apache_avro::Schema` has **no variant** capable of carrying an arbitrary `logicalType` on a primitive (only the fixed known-logical variants `Uuid` / `Date` / `Decimal` / … exist). A bare `Schema::String` serialises as `"string"` with nowhere to re-attach the annotation. Consequently the embedded `schema()` (and any container-file header or schema-registry JSON derived from it) shows the bare underlying primitive, not the annotated type.
   - **Fingerprints and single-object encoding are unaffected:** the Avro Parsing Canonical Form strips `logicalType` regardless (it affects `parse_str` and vanavro's structural `schema()` identically), so the Rabin fingerprint is the same with or without the annotation. An earlier draft of this section wrongly cited "fingerprints" as a beneficiary of preservation; the real (unmet) concern is only the full-JSON schema seen by a non-Rust reader.
   - **Revisit when** `apache-avro` gains a generic logical-type schema node, or when vanavro recovers annotations during parse (§4.3) and stamps them back onto the `Schema` AST before codegen.
 

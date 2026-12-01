@@ -35,6 +35,7 @@ use rstest::rstest;
 
 use vanavro_tests::a::b::c::Deep;
 use vanavro_tests::collections::Collections;
+use vanavro_tests::decimal::Decimals;
 use vanavro_tests::diamond::Root as DiamondRoot;
 use vanavro_tests::logical::Logical;
 use vanavro_tests::named_unions::Catalogue;
@@ -133,6 +134,13 @@ fn structural_schema_matches_parsed_diamond() {
 #[test]
 fn structural_schema_matches_parsed_named_unions() {
     assert_matches_parsed("named_unions", Catalogue::fingerprint::<Rabin>());
+}
+
+/// `decimal` over `bytes` and `fixed`: the emitted `DecimalSchema` (precision,
+/// scale, inner) must reproduce the parsed schema's canonical form.
+#[test]
+fn structural_schema_matches_parsed_decimal() {
+    assert_matches_parsed("decimal", Decimals::fingerprint::<Rabin>());
 }
 
 // The `"enum"` union-naming hint (SPEC §5.3) is vanavro-internal: it must be

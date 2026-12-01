@@ -32,6 +32,7 @@ include!(concat!(env!("OUT_DIR"), "/uncollapsed_refs.rs"));
 include!(concat!(env!("OUT_DIR"), "/deep_ns.rs"));
 include!(concat!(env!("OUT_DIR"), "/diamond.rs"));
 include!(concat!(env!("OUT_DIR"), "/named_unions.rs"));
+include!(concat!(env!("OUT_DIR"), "/decimal.rs"));
 
 // ---- Custom logical type support (SPEC §15) -------------------------------
 //

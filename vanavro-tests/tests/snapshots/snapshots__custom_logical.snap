@@ -265,7 +265,12 @@ pub mod custom_logical {
                 ::std::collections::BTreeMap::new(), }
             ],
             lookup: ::std::collections::BTreeMap::from([("value".to_string(), 0)]),
-            attributes: ::std::collections::BTreeMap::new(),
+            attributes: ::std::collections::BTreeMap::from([
+                (
+                    "logicalType".to_string(),
+                    ::serde_json::Value::String("cents".to_string()),
+                ),
+            ]),
         })
     }
     #[allow(dead_code, non_snake_case)]
@@ -355,7 +360,12 @@ pub mod custom_logical {
                 ("amount".to_string(), 0),
                 ("currency".to_string(), 1),
             ]),
-            attributes: ::std::collections::BTreeMap::new(),
+            attributes: ::std::collections::BTreeMap::from([
+                (
+                    "logicalType".to_string(),
+                    ::serde_json::Value::String("money".to_string()),
+                ),
+            ]),
         })
     }
     #[allow(dead_code, non_snake_case)]
