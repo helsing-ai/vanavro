@@ -151,19 +151,20 @@ VanAvro::builder()
 
 ## Builder configuration
 
-| Method                                                           | Description                                                   |
-| ---------------------------------------------------------------- | ------------------------------------------------------------- |
-| `.schema_json(json)`                                             | Add an `.avsc` JSON string (repeatable)                       |
-| `.idl_path(path)`                                                | Set an `.avdl` IDL file path                                  |
-| `.builder(bool)`                                                 | Derive `bon::Builder` on record structs (default: `false`)    |
-| `.non_exhaustive(bool)`                                          | Emit `#[non_exhaustive]` on enums (default: `true`)           |
-| `.collapse_single_union(bool)`                                   | Collapse a single-union-record to an enum (default: `true`)   |
-| `.with_logical_type(CustomLogicalType)`                          | Map a custom `logicalType` onto a Rust type (repeatable)      |
-| `.allow_unregistered_logical_types(bool)`                        | Ignore unknown `logicalType`s instead of erroring (default: `false`) |
-| `.generate()`                                                    | Generate and return a `String`                                |
-| `.generate_to_path(path)`                                        | Generate and atomically write to a file                       |
-| `.generate_to_tree(path)`                                        | Generate and atomically write one file per namespace module   |
-| `.generate_to_writer(writer)`                                    | Generate and stream to a writer                               |
+| Method                                                           | Description                                                                                       |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `.schema_json(json)`                                             | Add an `.avsc` JSON string (repeatable)                                                           |
+| `.idl_path(path)`                                                | Set an `.avdl` IDL file path                                                                      |
+| `.builder(bool)`                                                 | Derive `bon::Builder` on record structs (default: `false`)                                        |
+| `.non_exhaustive(bool)`                                          | Emit `#[non_exhaustive]` on enums (default: `true`)                                               |
+| `.collapse_single_union(bool)`                                   | Collapse a single-union-record to an enum (default: `true`)                                       |
+| `.with_logical_type(CustomLogicalType)`                          | Map a custom `logicalType` onto a Rust type (repeatable)                                          |
+| `.allow_unregistered_logical_types(bool)`                        | Ignore unknown `logicalType`s instead of erroring (default: `false`)                              |
+| `.header(text)`                                                  | Prepend plain `//` or `/* */` comments (no doc comments), e.g. a license, to every generated file |
+| `.generate()`                                                    | Generate and return a `String`                                                                    |
+| `.generate_to_path(path)`                                        | Generate and atomically write to a file                                                           |
+| `.generate_to_tree(path)`                                        | Generate and atomically write one file per namespace module                                       |
+| `.generate_to_writer(writer)`                                    | Generate and stream to a writer                                                                   |
 
 ## Custom logical types
 
