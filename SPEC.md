@@ -37,6 +37,7 @@ The CLI tool uses `clap` to process input schemas and protocols. Its current arg
 | `--no-non-exhaustive`                | Disable adding `#[non_exhaustive]` to generated enums. (By default, enums should be generated with `#[non_exhaustive]` to allow backward-compatible changes).                                                                                                      |
 | `--no-collapse-single-union`         | Disable the single-union-record collapse of **Section 5.6**. (By default such records collapse to a bare enum; this keeps them as a struct with a sibling `{Record}Union` enum).                                                                                   |
 | `--allow-unregistered-logical-types` | Tolerate a `logicalType` that matches no standard logical type and no registered custom mapping: ignore the annotation and lower the field to its base type instead of raising `UnknownLogicalType` (**Section 15.6**). By default such an annotation is an error. |
+| `--header-file <FILE>`               | Emit the file's contents atop every generated file (**Section 11.6**). They must be plain `//` or `/* */` comments (no doc comments), else `InvalidHeader`, its `detail` prefixed with the file's path. An unreadable file is an `Io` error naming the path.       |
 
 The legacy `--split-schemas` flag is deliberately **not** provided: its `include_str!`-based implementation is broken (see **Section 4.2**). The split output of **Section 8.3** is unrelated: it partitions the generated *Rust* source along module boundaries and embeds no `.avsc` files.
 
@@ -54,13 +55,15 @@ pub struct VanAvro {
     #[builder(default = true)] non_exhaustive: bool,
     #[builder(default = true)] collapse_single_union: bool,
     #[builder(default)]        allow_unregistered_logical_types: bool,
+    #[builder(into)]  header: Option<String>,             // `.header(..)` / `.maybe_header(..)` (§11.6)
 }
 
 impl<S: van_avro_builder::State> VanAvroBuilder<S> {
     pub fn schema_json(self, schema: impl Into<String>) -> Self;
     pub fn with_logical_type(self, logical_type: CustomLogicalType) -> Self;
     // plus the bon-generated setters: idl_path / maybe_idl_path, builder,
-    // non_exhaustive, collapse_single_union, allow_unregistered_logical_types
+    // non_exhaustive, collapse_single_union, allow_unregistered_logical_types,
+    // header / maybe_header
 }
 
 impl<S: van_avro_builder::IsComplete> VanAvroBuilder<S> {
@@ -456,7 +459,7 @@ The crate exposes a single error type `GeneratorError` re-exported from the crat
 
 | Variant                                                                    | Cause                                                                                                                                                                                    |
 | :------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Io(std::io::Error)`                                                       | Filesystem read/write of output files, or of `.avsc` inputs read by the CLI. Carries no path; for `generate_to_path` / `generate_to_tree` the OS error may name the sibling temp file (§8.2) rather than the requested output. A missing or unreadable `.avdl` is reported as `IdlParse`, not `Io`, because `avdl` performs the read. |
+| `Io(std::io::Error)`                                                       | Filesystem read/write of output files, or of `.avsc` and `--header-file` inputs read by the CLI. Carries no path field: the CLI puts the path into the message of a `--header-file` read error, but not of an `.avsc` read error; for `generate_to_path` / `generate_to_tree` the OS error may name the sibling temp file (§8.2) rather than the requested output. A missing or unreadable `.avdl` is reported as `IdlParse`, not `Io`, because `avdl` performs the read. |
 | `SchemaParse { source: String, inner: apache_avro::Error }`                | `.avsc` JSON failed to parse; `source` is `"<schemas[N]>"` for the N-th input, or `"<merged registry>"` for the combined cross-reference pass. Inputs are JSON strings, so no file path is available. |
 | `IdlParse { source: String, inner: Box<dyn Error + Send + Sync> }`         | `.avdl` file failed to parse; `source` is the IDL path and `inner` the pre-rendered `avdl` diagnostic. Only exists with the `idl` feature.                                                |
 | `DuplicateName { name: String, first: String, second: String }`            | Same fully-qualified name declared in two inputs with non-equal schemas.                                                                                                                 |
@@ -466,6 +469,7 @@ The crate exposes a single error type `GeneratorError` re-exported from the crat
 | `InvalidRustType { logical_type: String, detail: String }`                 | A registered custom logical type (§15) supplied a `rust_type` / `converter` / `builder_with` that does not parse as a Rust type / path / token stream. `logical_type` is the `logicalType` name, or the record's fully-qualified name for a record-level mapping. |
 | `ForceEqHashOnMap { logical_type: String, field: String, record: String }` | A `force_eq_hash` mapping (§15) is used in a map-value position, where the `HashMap` field can never be `Hash` (§11.1).                                                                  |
 | `NameCollision { kind, scope, rust_ident, first, second }`                 | Two distinct Avro names fold onto the same Rust identifier after case conversion / keyword escaping.                                                                                     |
+| `InvalidHeader { detail: String }`                                         | The configured file header (§11.6) contains anything other than whitespace and plain comments: an unterminated block comment, a doc comment, code or attributes, whitespace outside a comment that rustc rejects, or a text direction codepoint anywhere. `detail` names the problem and the line it is on; for code it quotes the line from the offending character, truncated to 40 characters followed by `…`, and names that character's codepoint if it is neither alphanumeric nor visible ASCII (e.g. a stray U+FEFF). The CLI prefixes `detail` with the `--header-file` path (`<path>: line 2 contains …`). |
 | `Codegen(syn::Error)`                                                      | Reserved for an internal invariant violation while emitting `TokenStream`. Currently never constructed.                                                                                  |
 | `Format(syn::Error)`                                                       | `syn::parse2` failed to parse the generated tokens into a `syn::File` before `prettyplease` formatting (bug).                                                                            |
 
@@ -484,7 +488,7 @@ The crate exposes a single error type `GeneratorError` re-exported from the crat
 - Every `pub mod x { … }` is moved into its own file and replaced in its parent by `#[path = "<dir>/x.rs"] pub mod x;`, recursively. For `out/gen.rs` the files are `out/gen/com.rs`, `out/gen/com/example.rs`, …, i.e. a directory named after `path`'s file stem holds the tree.
 - The `#[path]` attribute is **required**, not cosmetic. The output is meant to be `include!`d (§11.6), and a bare `mod x;` inside an `include!`d file resolves against the directory of the *including* source file (as `include_str!` does, §4.2), so it would not compile. A `#[path]` on an out-of-line module declared in a non-`mod.rs` file resolves relative to that file's own directory, so the root file declares `#[path = "gen/com.rs"]` and `gen/com.rs` declares `#[path = "com/example.rs"]`. This also makes the tree usable directly as a source module (`mod gen;` beside `gen.rs`).
 - File names are the module idents with any `r#` prefix removed (`pub mod r#type;` lives in `type.rs`). Module idents are snake_case and unique per parent (§5.2), so file names cannot collide.
-- Splitting is a pure partition: re-inlining every module file reproduces the single-file output's items in the same order. No item, path, or visibility changes, so cross-module references (§6.2) and the `pub(crate)` builders (§12.1) work identically. Each file is formatted like the single-file output (§11.6, §11.7).
+- Splitting is a pure partition: re-inlining every module file reproduces the single-file output's items in the same order. No item, path, or visibility changes, so cross-module references (§6.2) and the `pub(crate)` builders (§12.1) work identically. Each file is formatted like the single-file output (§11.7) and carries the configured header, if any (§11.6).
 - `path` is expected to have a file extension and a valid UTF-8 file stem. This is the caller's responsibility and is deliberately **not** validated: without an extension the module directory would be `path` itself, and a non-UTF-8 stem is converted lossily, so the `#[path]` attributes would not match the directory written.
 - Module files from an earlier run whose namespace no longer exists are **not** deleted: they are unreferenced by the new root and do not affect compilation. vanavro never deletes files it did not just write.
 
@@ -619,7 +623,15 @@ Avro field `aliases` are emitted as one `#[serde(alias = "...")]` per alias on t
 
 ### 11.6. File Header
 
-Generated output carries **no** file header: no `// @generated` banner and no module-level `#![allow(...)]`. The output is meant to be `include!`d into a module of the consumer's crate (not the crate root: types in the root namespace emit `pub(super)` default helpers at the top level of the output, §11.5, and `pub(super)` does not compile at the crate root), where an inner attribute would be invalid mid-file; the including site applies whatever lint attributes it needs (e.g. a crate-level `#![allow(...)]` above the `include!`). Output therefore starts directly with the first item (typically a `pub mod`).
+By default, generated output carries **no** file header: no `// @generated` banner and no module-level `#![allow(...)]`. The output is meant to be `include!`d into a module of the consumer's crate (not the crate root: types in the root namespace emit `pub(super)` default helpers at the top level of the output, §11.5, and `pub(super)` does not compile at the crate root), where an inner attribute would be invalid mid-file; the including site applies whatever lint attributes it needs (e.g. a crate-level `#![allow(...)]` above the `include!`). Without a custom header (below), output therefore starts directly with the first item (typically a `pub mod`).
+
+A caller may supply a custom header (builder `.header(..)`, CLI `--header-file`), typically a license notice. It is emitted as follows:
+
+- The header is written at the very top of **every** generated file, verbatim apart from the adjustments below: the single-file output, and the root and every module file of a split output (§8.3).
+- A single leading byte-order mark (U+FEFF), as some editors write, is removed and not emitted; rustc drops it at the start of a source file, so it is not an error. Trailing whitespace (here and below always Unicode `Pattern_White_Space`, the whitespace rustc accepts; other Unicode whitespace is not trimmed and is an error outside a comment) is trimmed, and exactly one blank line separates the header from the first item. Everything else, including leading blank lines and the header's line endings, is preserved. The separator and the generated items always use `\n`, so a CRLF header yields mixed line endings, which rustc accepts.
+- A header that is empty or consists solely of whitespace is treated as no header.
+- The header must contain nothing but whitespace and plain comments, so that it lexes to an empty token stream and compiles. Comments follow rustc's lexer: a `//` comment runs to the end of the line, and a `/* */` comment may nest. Doc comments (`///` but not `////`, `//!`, `/**` not followed by `*` or `/`, and `/*!`) are not plain comments, so `/**/` and `/***/` are allowed. Outside comments, only the whitespace rustc accepts (Unicode `Pattern_White_Space`) is allowed, so characters such as U+00A0 are rejected there. The text direction codepoints U+202A–U+202E and U+2066–U+2069 are rejected anywhere, including inside comments, because rustc's deny-by-default `text_direction_codepoint_in_comment` lint would otherwise fail every generated file. Anything else fails generation with `InvalidHeader` (§8.1), naming the offending line, before any file is written (§8.2) and before the schemas are processed. This rules out code and attributes, which would change the output's meaning, and doc comments, which lex to attributes: an outer `///` / `/** */` would attach to the first generated item, and an inner `//!` / `/*! */` is invalid in `include!`d output for the reason given above.
+- vanavro does not wrap the text in comment markers itself: the caller writes the exact comment syntax, so block and line comments and any `SPDX-License-Identifier` convention can be used as-is.
 
 ### 11.7. Determinism
 

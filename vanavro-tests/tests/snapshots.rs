@@ -78,3 +78,22 @@ fn custom_logical_source_snapshot() {
         .unwrap_or_else(|e| panic!("codegen custom_logical: {e}"));
     insta::assert_snapshot!("custom_logical", generated);
 }
+
+// SPEC §11.6 / §8.3 — `build.rs` generates `aliases` with a custom header, and
+// the crate compiling proves it survives `include!`. This checks the header
+// actually reached every split file, BOM stripped and trailing whitespace
+// trimmed, so the compile is not passing vacuously.
+#[test]
+fn aliases_build_output_carries_header() {
+    let header = "// SPDX-License-Identifier: MIT\r\n\
+                  /* Copyright /* nested */ Acme\u{a0}Corp */\r\n\
+                  /**/ /***/ /**** banner ****/ //// rule\n\
+                  \u{2028}// end\u{3000}\n\n";
+    let out_dir = Path::new(env!("OUT_DIR"));
+    for file in ["aliases.rs", "aliases/aliases.rs"] {
+        let path = out_dir.join(file);
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        assert!(src.starts_with(header), "{file}:\n{src}");
+    }
+}

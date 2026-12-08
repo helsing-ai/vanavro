@@ -125,6 +125,16 @@ pub struct VanAvro {
     /// the codegen pipeline via `codegen_options`.
     #[builder(default)]
     allow_unregistered_logical_types: bool,
+
+    /// Text emitted at the top of every generated file, e.g. a license
+    /// notice. Must consist solely of plain `//` or `/* */` comments (no doc
+    /// comments) and whitespace; anything else fails generation with
+    /// [`GeneratorError::InvalidHeader`]. A leading byte-order mark and
+    /// trailing whitespace are removed, and a blank line separates the header
+    /// from the generated items. A header that is empty or all whitespace is
+    /// treated as no header.
+    #[builder(into)]
+    header: Option<String>,
 }
 
 impl<S: van_avro_builder::State> VanAvroBuilder<S> {
@@ -186,7 +196,8 @@ impl<S: van_avro_builder::IsComplete> VanAvroBuilder<S> {
 impl VanAvro {
     /// Run the generator and return the formatted Rust source.
     pub fn generate(&self) -> Result<String, GeneratorError> {
-        Ok(codegen::format_file(&self.generate_file()?))
+        let header = self.validated_header()?;
+        Ok(render(&self.generate_file()?, header))
     }
 
     /// Run the generator and stream output into `writer`.
@@ -201,8 +212,9 @@ impl VanAvro {
     /// fails.
     pub fn generate_to_path(&self, path: impl AsRef<Path>) -> Result<(), GeneratorError> {
         let path = path.as_ref();
+        let header = self.validated_header()?;
         let file = self.generate_file()?;
-        write_atomically(output_parent(path), path, &codegen::format_file(&file))
+        write_atomically(output_parent(path), path, &render(&file, header))
     }
 
     /// Run the generator and atomically write output to `path`, split into one
@@ -226,6 +238,7 @@ impl VanAvro {
     /// represented faithfully in the `#[path]` attributes.
     pub fn generate_to_tree(&self, path: impl AsRef<Path>) -> Result<(), GeneratorError> {
         let path = path.as_ref();
+        let header = self.validated_header()?;
         let file = self.generate_file()?;
         let parent = output_parent(path);
 
@@ -238,11 +251,11 @@ impl VanAvro {
             let target = module_dir.join(relative);
             let dir = target.parent().unwrap_or(&module_dir);
             std::fs::create_dir_all(dir)?;
-            write_atomically(dir, &target, &codegen::format_file(module))?;
+            write_atomically(dir, &target, &render(module, header))?;
         }
         // The root goes last, so it never references a module file that has
         // not been written yet.
-        write_atomically(parent, path, &codegen::format_file(&root))
+        write_atomically(parent, path, &render(&root, header))
     }
 
     fn generate_file(&self) -> Result<syn::File, GeneratorError> {
@@ -255,6 +268,34 @@ impl VanAvro {
         )
     }
 
+    /// The configured header without a leading byte-order mark and trailing
+    /// whitespace, or `None` if there is no header or it is blank. Whitespace
+    /// here is what rustc accepts, so other Unicode whitespace is an error
+    /// rather than silently trimmed.
+    ///
+    /// Fails with [`GeneratorError::InvalidHeader`] if the header contains
+    /// anything but whitespace and plain comments.
+    // SPEC §11.6: a leading BOM is dropped, as rustc drops it from a source
+    // file, so a header saved by an editor that writes one is accepted.
+    fn validated_header(&self) -> Result<Option<&str>, GeneratorError> {
+        let Some(header) = self.header.as_deref() else {
+            return Ok(None);
+        };
+        let header = header
+            .strip_prefix('\u{FEFF}')
+            .unwrap_or(header)
+            .trim_end_matches(is_rust_whitespace);
+        if header.is_empty() {
+            return Ok(None);
+        }
+        match scan_header(header) {
+            None => Ok(Some(header)),
+            Some((offset, problem)) => Err(GeneratorError::InvalidHeader {
+                detail: problem.describe(header, offset),
+            }),
+        }
+    }
+
     fn codegen_options(&self) -> codegen::CodegenOptions {
         codegen::CodegenOptions {
             builder: self.builder,
@@ -262,6 +303,169 @@ impl VanAvro {
             collapse_single_union: self.collapse_single_union,
             allow_unregistered_logical_types: self.allow_unregistered_logical_types,
         }
+    }
+}
+
+/// Why a file header is not made up solely of whitespace and plain comments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderProblem {
+    /// A text direction codepoint, which rustc rejects even inside comments.
+    TextDirection(char),
+    /// A block comment without its closing `*/`.
+    UnterminatedComment,
+    /// A `///`, `//!`, `/** */` or `/*! */` comment.
+    DocComment,
+    /// Unicode whitespace outside a comment that rustc does not accept.
+    Whitespace(char),
+    /// Anything else outside a comment, i.e. code.
+    Code,
+}
+
+impl HeaderProblem {
+    /// An error detail for this problem found at byte `offset` of `header`.
+    fn describe(self, header: &str, offset: usize) -> String {
+        const ONLY_COMMENTS: &str = "only plain `//` or `/* */` comments are allowed";
+        let line = header[..offset].matches('\n').count() + 1;
+        match self {
+            Self::TextDirection(c) => format!(
+                "line {line} contains U+{:04X}, a text direction codepoint that rustc \
+                 rejects even inside comments (lint `text_direction_codepoint_in_comment`)",
+                c as u32
+            ),
+            Self::UnterminatedComment => {
+                format!("the block comment starting on line {line} is never closed with `*/`")
+            }
+            Self::DocComment => format!(
+                "line {line} contains a doc comment (`///`, `//!`, `/** */` or `/*! */`), \
+                 but {ONLY_COMMENTS}"
+            ),
+            Self::Whitespace(c) => format!(
+                "line {line} contains U+{:04X} outside a comment, which Rust does not \
+                 accept as whitespace",
+                c as u32
+            ),
+            Self::Code => {
+                const MAX: usize = 40;
+                let text = header[offset..].lines().next().unwrap_or_default();
+                let snippet = match text.char_indices().nth(MAX) {
+                    Some((end, _)) => format!("{}…", &text[..end]),
+                    None => text.to_owned(),
+                };
+                // An invisible first character (a stray BOM, a zero-width
+                // space, a control character) would leave the quote looking
+                // harmless, so name it.
+                let first = text
+                    .chars()
+                    .next()
+                    .filter(|c| !c.is_alphanumeric() && !c.is_ascii_graphic());
+                let codepoint = first.map_or_else(String::new, |c| {
+                    format!(" (starting with U+{:04X})", c as u32)
+                });
+                format!(
+                    "line {line} contains `{snippet}`{codepoint} outside a comment, but {ONLY_COMMENTS}"
+                )
+            }
+        }
+    }
+}
+
+/// The first problem in `header` and its byte offset, or `None` if `header`
+/// consists solely of rustc whitespace and plain comments.
+// SPEC §11.6: the comment and doc-comment rules follow rustc's lexer, so an
+// accepted header lexes to an empty token stream.
+fn scan_header(header: &str) -> Option<(usize, HeaderProblem)> {
+    if let Some((offset, c)) = header.char_indices().find(|&(_, c)| is_text_direction(c)) {
+        return Some((offset, HeaderProblem::TextDirection(c)));
+    }
+    let mut offset = 0;
+    while let Some(c) = header[offset..].chars().next() {
+        let rest = &header[offset..];
+        if rest.starts_with("//") || rest.starts_with("/*") {
+            let len = if rest.starts_with("//") {
+                rest.find('\n').unwrap_or(rest.len())
+            } else {
+                match block_comment_len(rest) {
+                    Some(len) => len,
+                    None => return Some((offset, HeaderProblem::UnterminatedComment)),
+                }
+            };
+            if is_doc_comment(rest) {
+                return Some((offset, HeaderProblem::DocComment));
+            }
+            offset += len;
+        } else if is_rust_whitespace(c) {
+            offset += c.len_utf8();
+        } else if c.is_whitespace() {
+            return Some((offset, HeaderProblem::Whitespace(c)));
+        } else {
+            return Some((offset, HeaderProblem::Code));
+        }
+    }
+    None
+}
+
+/// Whether the comment `comment` starts with is a doc comment: `///` (but
+/// not `////`), `//!`, `/**` (but not `/**/` or `/***`) or `/*!`.
+fn is_doc_comment(comment: &str) -> bool {
+    match comment.as_bytes() {
+        [_, _, b'!', ..] => true,
+        [b'/', b'/', b'/', rest @ ..] => rest.first() != Some(&b'/'),
+        [b'/', b'*', b'*', rest @ ..] => !matches!(rest.first(), Some(b'*' | b'/')),
+        _ => false,
+    }
+}
+
+/// The length of the (possibly nested) block comment `s` starts with, or
+/// `None` if it is not closed.
+fn block_comment_len(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let (mut depth, mut i) = (0usize, 0);
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"/*") {
+            depth += 1;
+            i += 2;
+        } else if bytes[i..].starts_with(b"*/") {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return Some(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Whether rustc treats `c` as whitespace (Unicode Pattern_White_Space).
+fn is_rust_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n'
+            | '\u{B}'
+            | '\u{C}'
+            | '\r'
+            | ' '
+            | '\u{85}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// Whether `c` is one of the codepoints rustc's deny-by-default
+/// `text_direction_codepoint_in_comment` lint rejects.
+fn is_text_direction(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Format `file`, prefixed with `header` if any.
+fn render(file: &syn::File, header: Option<&str>) -> String {
+    let source = codegen::format_file(file);
+    match header {
+        Some(header) => format!("{header}\n\n{source}"),
+        None => source,
     }
 }
 
@@ -404,6 +608,13 @@ pub enum GeneratorError {
         first: String,
         /// Second (later-declared) Avro name.
         second: String,
+    },
+
+    /// The configured file header is not made up solely of plain comments.
+    #[error("invalid file header: {detail}")]
+    InvalidHeader {
+        /// Why the header was rejected.
+        detail: String,
     },
 
     /// Internal invariant violation while emitting `TokenStream`. Always a bug.
@@ -917,6 +1128,297 @@ mod tests {
             !module_dir.exists(),
             "module directory must not exist after failure: {module_dir:?}"
         );
+    }
+
+    const HEADER_SCHEMA: &str =
+        r#"{"type":"record","name":"R","namespace":"t","fields":[{"name":"x","type":"int"}]}"#;
+
+    // SPEC §11.6 — the header is emitted verbatim, trailing whitespace
+    // trimmed, followed by one blank line before the first item.
+    #[test]
+    fn header_is_prepended_verbatim() {
+        let header = "// SPDX-License-Identifier: MIT\n/* Copyright\n * Acme */\n\n";
+        let plain = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .generate()
+            .expect("generate succeeds");
+        let src = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .header(header)
+            .generate()
+            .expect("generate succeeds");
+        assert_eq!(src, format!("{}\n\n{plain}", header.trim_end()));
+        assert!(lexes_to_nothing(header), "oracle disagrees: {header:?}");
+    }
+
+    // SPEC §11.6 — the header's own line endings are kept, but the separator
+    // and the generated items always use `\n`, so a CRLF header yields mixed
+    // line endings (which rustc accepts).
+    #[test]
+    fn crlf_header_keeps_its_line_endings() {
+        let plain = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .generate()
+            .expect("generate succeeds");
+        let src = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .header("// a\r\n/* b */\r\n\r\n")
+            .generate()
+            .expect("generate succeeds");
+        assert_eq!(src, format!("// a\r\n/* b */\n\n{plain}"));
+    }
+
+    /// Whether proc-macro2 lexes `header` to an empty token stream, i.e. sees
+    /// only comments and whitespace. An oracle independent of `scan_header`.
+    fn lexes_to_nothing(header: &str) -> bool {
+        header
+            .parse::<proc_macro2::TokenStream>()
+            .is_ok_and(|tokens| tokens.is_empty())
+    }
+
+    // SPEC §11.6 — a blank header is no header.
+    #[test]
+    fn blank_header_is_ignored() {
+        let plain = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .generate()
+            .expect("generate succeeds");
+        let src = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .header(" \n\t\n")
+            .generate()
+            .expect("generate succeeds");
+        assert_eq!(src, plain);
+    }
+
+    // SPEC §11.6 / §8.1 — anything but plain comments is rejected with an
+    // error naming the line, by every entry point, before any file is written
+    // (SPEC §8.2).
+    #[test]
+    fn invalid_header_is_rejected_before_writing() {
+        const ONLY: &str = "only plain `//` or `/* */` comments are allowed";
+        let doc = format!(
+            "line 1 contains a doc comment (`///`, `//!`, `/** */` or `/*! */`), but {ONLY}"
+        );
+        let unterminated = |line: u32| {
+            format!("the block comment starting on line {line} is never closed with `*/`")
+        };
+        let whitespace = |line: u32, codepoint: &str| {
+            format!(
+                "line {line} contains U+{codepoint} outside a comment, which Rust does not \
+                 accept as whitespace"
+            )
+        };
+        let direction = |line: u32, codepoint: &str| {
+            format!(
+                "line {line} contains U+{codepoint}, a text direction codepoint that rustc \
+                 rejects even inside comments (lint `text_direction_codepoint_in_comment`)"
+            )
+        };
+        let code = |line: u32, snippet: &str| {
+            format!("line {line} contains `{snippet}` outside a comment, but {ONLY}")
+        };
+        let invisible = |line: u32, snippet: &str, codepoint: &str| {
+            format!(
+                "line {line} contains `{snippet}` (starting with U+{codepoint}) outside a \
+                 comment, but {ONLY}"
+            )
+        };
+        // The last element is whether proc-macro2's lexer, as an independent
+        // oracle, sees nothing but comments and whitespace. It only disagrees
+        // where the header is valid Rust tokens but rustc rejects it anyway:
+        // Unicode whitespace that is not Pattern_White_Space outside comments,
+        // and text direction codepoints inside comments.
+        let cases = [
+            ("/// outer doc", doc.clone(), false),
+            ("///", doc.clone(), false),
+            ("//! inner doc", doc.clone(), false),
+            ("/** block doc */", doc.clone(), false),
+            ("/*! inner block doc */", doc.clone(), false),
+            (
+                "// ok\n/* ok */ /// doc",
+                doc.replace("line 1", "line 2"),
+                false,
+            ),
+            (
+                "#![allow(clippy::all)]",
+                code(1, "#![allow(clippy::all)]"),
+                false,
+            ),
+            (
+                "// License\nCopyright Acme\n// end",
+                code(2, "Copyright Acme"),
+                false,
+            ),
+            (
+                "/* a */ x /* unterminated",
+                code(1, "x /* unterminated"),
+                false,
+            ),
+            ("// a\n\n/* unterminated\n// b", unterminated(3), false),
+            ("/* a /* nested */", unterminated(1), false),
+            ("/** unterminated doc", unterminated(1), false),
+            ("// a\n\u{a0}\n// b", whitespace(2, "00A0"), true),
+            ("/* a */\u{3000}/* b */", whitespace(1, "3000"), true),
+            ("/* a */\u{3000}", whitespace(1, "3000"), true),
+            ("\u{a0}", whitespace(1, "00A0"), true),
+            ("// a\n// b \u{202E}c", direction(2, "202E"), true),
+            ("/* \u{2066} */", direction(1, "2066"), true),
+            (
+                "// a\n\u{200B}// b",
+                invisible(2, "\u{200B}// b", "200B"),
+                false,
+            ),
+            (
+                "\u{feff}\u{feff}// a second BOM is not stripped",
+                invisible(1, "\u{feff}// a second BOM is not stripped", "FEFF"),
+                false,
+            ),
+        ];
+        let check = |header: &str, expected: &str, err: GeneratorError| {
+            let GeneratorError::InvalidHeader { detail } = &err else {
+                panic!("{header:?}: expected InvalidHeader, got {err:?}");
+            };
+            assert_eq!(detail, expected, "{header:?}");
+            assert_eq!(err.to_string(), format!("invalid file header: {expected}"));
+        };
+        for (header, expected, lexes_clean) in &cases {
+            assert_eq!(lexes_to_nothing(header), *lexes_clean, "{header:?}");
+            let generator = VanAvro::builder()
+                .schema_json(HEADER_SCHEMA)
+                .header(*header)
+                .build();
+            check(header, expected, generator.generate().expect_err(header));
+
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let target = tmp.path().join("generated.rs");
+            let err = generator.generate_to_path(&target).expect_err(header);
+            check(header, expected, err);
+            let err = generator.generate_to_tree(&target).expect_err(header);
+            check(header, expected, err);
+            let written: Vec<_> = std::fs::read_dir(tmp.path())
+                .expect("read tempdir")
+                .collect();
+            assert!(written.is_empty(), "{header:?}: wrote {written:?}");
+        }
+    }
+
+    // SPEC §11.6 — the header is validated before the schemas are processed,
+    // so a bad header is reported even when codegen would also fail.
+    #[test]
+    fn invalid_header_is_reported_before_codegen_errors() {
+        let mut generator = failing_codegen();
+        assert!(
+            !matches!(
+                generator.generate(),
+                Err(GeneratorError::InvalidHeader { .. }) | Ok(_)
+            ),
+            "the schema alone must fail codegen"
+        );
+        generator.header = Some("Copyright Acme".to_owned());
+        assert!(matches!(
+            generator.generate(),
+            Err(GeneratorError::InvalidHeader { .. })
+        ));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = tmp.path().join("generated.rs");
+        assert!(matches!(
+            generator.generate_to_path(&target),
+            Err(GeneratorError::InvalidHeader { .. })
+        ));
+        assert!(matches!(
+            generator.generate_to_tree(&target),
+            Err(GeneratorError::InvalidHeader { .. })
+        ));
+    }
+
+    // SPEC §11.6 — non-Pattern_White_Space whitespace is fine inside comments,
+    // including nested block comments and line comments ending at EOF, and is
+    // not trimmed there; `/**/`, `/***/` and `////` are plain comments, not doc
+    // comments.
+    #[test]
+    fn plain_comments_are_accepted() {
+        let header = "/* a /* \u{a0} */ \u{3000} */\n//\u{a0}x\n\u{2028}/**/ /***/ /**** x ****/\n\
+                      /*/ */ //// rule\r\n// LRM \u{200E} is fine\n// end\u{3000}";
+        let src = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .header(header)
+            .generate()
+            .expect("generate succeeds");
+        assert!(src.starts_with(&format!("{header}\n\n")), "{src}");
+        assert!(lexes_to_nothing(header), "oracle disagrees: {header:?}");
+    }
+
+    // SPEC §11.6 — a leading byte-order mark is dropped, not emitted.
+    #[test]
+    fn leading_bom_is_stripped() {
+        let src = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .header("\u{feff}// SPDX-License-Identifier: MIT\n")
+            .generate()
+            .expect("generate succeeds");
+        assert!(
+            src.starts_with("// SPDX-License-Identifier: MIT\n\npub mod t {"),
+            "{src}"
+        );
+        let blank = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .header("\u{feff}\n")
+            .generate()
+            .expect("generate succeeds");
+        assert!(blank.starts_with("pub mod t {"), "{blank}");
+    }
+
+    // SPEC §11.6 — the error quotes a bounded snippet, not the whole line.
+    #[test]
+    fn invalid_header_error_is_truncated() {
+        let header = "Licensed under the Apache License. ".repeat(50);
+        let err = VanAvro::builder()
+            .schema_json(HEADER_SCHEMA)
+            .header(header)
+            .generate()
+            .expect_err("bare text is rejected");
+        let GeneratorError::InvalidHeader { detail } = &err else {
+            panic!("expected InvalidHeader, got {err:?}");
+        };
+        assert_eq!(
+            detail,
+            "line 1 contains `Licensed under the Apache License. Licen…` outside a \
+             comment, but only plain `//` or `/* */` comments are allowed"
+        );
+    }
+
+    // SPEC §8.3 / §11.6 — every file of a split output carries the header.
+    #[test]
+    fn header_is_written_to_every_split_file() {
+        const FILES: [&str; 3] = [
+            "generated.rs",
+            "generated/com.rs",
+            "generated/com/example.rs",
+        ];
+        let header = "// SPDX-License-Identifier: MIT";
+        let tree = |header: Option<&str>| {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            VanAvro::builder()
+                .schema_json(
+                    r#"{"type":"record","name":"Root","fields":[{"name":"x","type":"int"}]}"#,
+                )
+                .schema_json(
+                    r#"{"type":"record","name":"Deep","namespace":"com.example","fields":[
+                        {"name":"x","type":"int"}
+                    ]}"#,
+                )
+                .maybe_header(header)
+                .build()
+                .generate_to_tree(tmp.path().join("generated.rs"))
+                .expect("generate_to_tree succeeds");
+            FILES.map(|file| std::fs::read_to_string(tmp.path().join(file)).expect(file))
+        };
+        let with = tree(Some(header));
+        let without = tree(None);
+        for ((file, with), without) in FILES.iter().zip(with).zip(without) {
+            assert_eq!(with, format!("{header}\n\n{without}"), "{file}");
+        }
     }
 
     fn failing_codegen() -> VanAvro {
