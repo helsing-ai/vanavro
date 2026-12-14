@@ -275,12 +275,12 @@ impl VanAvro {
     ///
     /// Fails with [`GeneratorError::InvalidHeader`] if the header contains
     /// anything but whitespace and plain comments.
-    // SPEC §11.6: a leading BOM is dropped, as rustc drops it from a source
-    // file, so a header saved by an editor that writes one is accepted.
     fn validated_header(&self) -> Result<Option<&str>, GeneratorError> {
         let Some(header) = self.header.as_deref() else {
             return Ok(None);
         };
+        // SPEC §11.6: a leading BOM is dropped, as rustc drops it from a source
+        // file, so a header saved by an editor that writes one is accepted.
         let header = header
             .strip_prefix('\u{FEFF}')
             .unwrap_or(header)

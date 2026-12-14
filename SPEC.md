@@ -748,7 +748,7 @@ build script for an example).
 
 ### 13.2. Required Downstream Dependencies
 
-The README must document the minimum `Cargo.toml` for consumers of generated code (generated output carries no banner, §11.6).
+The README must document the minimum `Cargo.toml` for consumers of generated code. Generated output carries no module-level `#![allow(...)]`, and the optional custom header (§11.6) is comments only, so it adds no dependencies.
 
 Always required (referenced by every generated type):
 
