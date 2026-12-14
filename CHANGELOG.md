@@ -9,7 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `.header(text)` on the builder and `--header-file <FILE>` on the CLI: emit a
+  block of plain `//` or `/* */` comments (no doc comments), such as a license
+  notice, at the top of every generated file, including each module file of a
+  split output. Invalid headers fail with an error naming the line.
+
 ### Changed
+
+- **Breaking:** `GeneratorError` has a new variant, `InvalidHeader`, raised for an
+  invalid custom file header. Exhaustive `match`es on `GeneratorError` must
+  handle it.
 
 ### Deprecated
 

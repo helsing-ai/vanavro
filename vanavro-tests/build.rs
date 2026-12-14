@@ -6,7 +6,8 @@
 // Generation uses the split layout (`generate_to_tree`, SPEC §8.3), so each
 // namespace module lands in `OUT_DIR/<stem>/…` and compiling this crate proves
 // the `#[path]` wiring survives `include!`. The generated source carries no module
-// prelude (no banner, no inner `#![allow(...)]`), so it can be `include!`d
+// prelude (no inner `#![allow(...)]`, and no banner except the custom header
+// on `aliases`), so it can be `include!`d
 // mid-file at the crate root; the crate-level lint allowances live in
 // `src/lib.rs` instead.
 
@@ -111,8 +112,19 @@ fn main() {
     println!("cargo::rerun-if-changed={}", aliases_src.display());
     let aliases_json = std::fs::read_to_string(&aliases_src)
         .unwrap_or_else(|e| panic!("read {}: {e}", aliases_src.display()));
+    // It also carries a custom file header (SPEC §11.6) in every split file,
+    // so compiling it proves an accepted header survives `include!`. The
+    // header holds the comment forms rustc lexes as plain comments rather than
+    // doc comments, Unicode whitespace inside comments, Pattern_White_Space
+    // outside them, CRLF line endings and a leading byte-order mark.
     VanAvro::builder()
         .schema_json(aliases_json)
+        .header(
+            "\u{feff}// SPDX-License-Identifier: MIT\r\n\
+             /* Copyright /* nested */ Acme\u{a0}Corp */\r\n\
+             /**/ /***/ /**** banner ****/ //// rule\n\
+             \u{2028}// end\u{3000}\n",
+        )
         .generate_to_tree(out_dir.join("aliases.rs"))
         .unwrap_or_else(|e| panic!("codegen aliases: {e}"));
 
