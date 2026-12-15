@@ -39,7 +39,7 @@ Add `vanavro` as a build dependency:
 
 ```toml
 [build-dependencies]
-vanavro = { version = "0.1", default-features = false }
+vanavro = { version = "0.2", default-features = false }
 ```
 
 The default features are `cli` (the `vanavro` binary) and `idl` (`.avdl`
